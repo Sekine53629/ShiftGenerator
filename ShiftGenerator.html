@@ -526,6 +526,10 @@ td.cell.swapped::before {
 .swappanel .swaptxt { font-size: 12px; }
 .swappanel .swapwhy { font-size: 11px; color: var(--ink-soft); }
 .swappanel .swapback { align-self: flex-start; font-size: 12px; }
+.swapcancel { color: var(--ink-soft); }
+.swapwant .swapcancel { font-size: 12px; }
+#swapCancelBtn[hidden] { display: none; }
+@media print { #swapCancelBtn { display: none !important; } }
 @media print { .swappanel { display: none !important; } }
 /**
  * セルの記号。実物のシフト表は本文もすべて太字で、書体は游ゴシック
@@ -1277,6 +1281,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
         >この月を確定</button>
       <button id="swapBtn" title="ある日を休みか早番にしたいとき、代わりに差し出す日を選び、ほかの人との交換（3人まで）でつなぎます。押して、その人の対象日を押します（Esc でやめる）"
         aria-pressed="false">入れ替え</button>
+      <button id="swapCancelBtn" class="swapcancel" title="入れ替えをやめて、何も変えずに戻ります（Esc でも同じ）" hidden>入れ替えをやめる</button>
       <div class="swappanel" id="swapPanel" hidden></div>
       <div class="swapwant" id="swapWant" role="group" aria-label="この日を何にするか" hidden></div>
       <div class="swapwant swapmatebox" id="swapMate" role="group" aria-label="この人との入れ替え案" hidden></div>
@@ -4001,14 +4006,24 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     swapMode = { stage: 'pick' };
     $('swapBtn').classList.add('on');
     $('swapBtn').setAttribute('aria-pressed', 'true');
+    if ($('swapCancelBtn')) $('swapCancelBtn').hidden = false;
     swapStat_('入れ替え: 公休・早番・遅番にしたい日（その人の行の日）を押してください（Esc でやめる）');
     swapPanel_(null);
     swapPaint_();
+  }
+  /** 入れ替えをやめるボタン（何も変えずに抜ける）。案や選択肢の枠の中に置く */
+  function swapCancelButton_() {
+    const b = el('button', 'swapback swapcancel', '× やめる');
+    b.type = 'button';
+    b.title = '入れ替えをやめて、何も変えずに戻ります（Esc でも同じ）';
+    b.addEventListener('click', () => endSwap_('入れ替えをやめました'));
+    return b;
   }
   function endSwap_(msg) {
     swapMode = null;
     const b = $('swapBtn');
     if (b) { b.classList.remove('on'); b.setAttribute('aria-pressed', 'false'); }
+    if ($('swapCancelBtn')) $('swapCancelBtn').hidden = true;
     swapClearPaint_(false);
     swapPanel_(null);
     swapStat_(msg || '');
@@ -4035,6 +4050,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       b.addEventListener('click', () => withBusy_('入れ替えの案を作っています…', () => swapOffer_(r, t, k)));
       box.appendChild(b);
     });
+    box.appendChild(swapCancelButton_());
     box.hidden = false;
     swapPlaceWant_();
     if (first) first.focus({ preventScroll: true });
@@ -4190,6 +4206,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       swapPreview_(null);
     });
     box.appendChild(back);
+    box.appendChild(swapCancelButton_());
     box.hidden = false;
     swapPlaceMate_();
     if (first) first.focus({ preventScroll: true });
@@ -9082,6 +9099,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
   });
   $('undoBtn').addEventListener('click', undoOnce_);
   $('swapBtn').addEventListener('click', () => { if (swapMode) endSwap_('入れ替えをやめました'); else startSwap_(); });
+  $('swapCancelBtn').addEventListener('click', () => { if (swapMode) endSwap_('入れ替えをやめました'); });
   // 表の段のスクロールは段ごとに起きるので、捕まえる側（capture）で拾う
   const swapFollow_ = () => {
     if (!swapMode) return;
