@@ -471,6 +471,15 @@ td.cell.swapchg::after {
   display: flex; align-items: center; justify-content: center;
   font-weight: 700; color: var(--ink); font-size: inherit;
 }
+/* コメントのあるマス。左上に赤い三角（Excel のメモと同じ見え方） */
+td.cell.cmt { position: relative; }
+td.cell.cmt:not(.swapchg)::after {
+  content: ''; position: absolute; left: 0; top: 0;
+  border-top: 6px solid var(--danger); border-right: 6px solid transparent;
+}
+.tb-cmt input { width: 15em; }
+@media print { .tb-cmt { display: none !important; } }
+.ps-grid td .cm { display: block; font-size: .55em; font-weight: 400; line-height: 1; letter-spacing: -.06em; }
 /* 入れ替えで動いたマス。手で入れた希望と見分けがつくよう、右上に小さな印 */
 td.cell.swapped { position: relative; }
 td.cell.swapped::before {
@@ -526,6 +535,10 @@ td.cell.swapped::before {
 .swappanel .swaptxt { font-size: 12px; }
 .swappanel .swapwhy { font-size: 11px; color: var(--ink-soft); }
 .swappanel .swapback { align-self: flex-start; font-size: 12px; }
+.swapcancel { color: var(--ink-soft); }
+.swapwant .swapcancel { font-size: 12px; }
+#swapCancelBtn[hidden] { display: none; }
+@media print { #swapCancelBtn { display: none !important; } }
 @media print { .swappanel { display: none !important; } }
 /**
  * セルの記号。実物のシフト表は本文もすべて太字で、書体は游ゴシック
@@ -1277,9 +1290,16 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
         >この月を確定</button>
       <button id="swapBtn" title="ある日を休みか早番にしたいとき、代わりに差し出す日を選び、ほかの人との交換（3人まで）でつなぎます。押して、その人の対象日を押します（Esc でやめる）"
         aria-pressed="false">入れ替え</button>
+      <button id="swapCancelBtn" class="swapcancel" title="入れ替えをやめて、何も変えずに戻ります（Esc でも同じ）" hidden>入れ替えをやめる</button>
       <div class="swappanel" id="swapPanel" hidden></div>
       <div class="swapwant" id="swapWant" role="group" aria-label="この日を何にするか" hidden></div>
       <div class="swapwant swapmatebox" id="swapMate" role="group" aria-label="この人との入れ替え案" hidden></div>
+    </div>
+    <div class="group tb-cmt">
+      <label class="lbl" for="cellCmt">コメント</label>
+      <input type="text" id="cellCmt" maxlength="40" disabled
+        placeholder="社員のセルを選んで入力（例: 18時まで）"
+        title="選んだセルにひとこと書きます。記号・集計・自動生成は変わりません。消すときは空にします">
     </div>
     <div class="group">
       <button id="histNow" title="いまの状態を控えます（操作のたびに自動でも控えています）">控えを取る</button>
@@ -1711,6 +1731,19 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
   }
 
   /**
+   * 備考欄の行数。1行では銀行・棚卸・研修などが同じ日に重なると書ききれない（現場の要望 2026-12）。
+   * 1行目の行キーは前の版と同じ note、2行目から note2・note3 …。減らしても入力は消えず、見えなくなるだけ
+   */
+  const NOTE_ROWS_MIN = 1;
+  const NOTE_ROWS_MAX = 5;
+  const NOTE_ROWS_DEFAULT = 1;
+  function noteRowCount_() {
+    return clamp_(Number(DB.rules.noteRows) || NOTE_ROWS_DEFAULT, NOTE_ROWS_MIN, NOTE_ROWS_MAX);
+  }
+  /** 備考欄の i 行目（0 から）の行キー */
+  const noteKey_ = i => (i ? 'note' + (i + 1) : 'note');
+
+  /**
    * 曜日別下限の使い方。
    *   off      … 使わない。必要人数は診療数だけで決める（門前薬局。既定）
    *   noDoctor … 医師欄が空の日だけ当て板に使う
@@ -1735,7 +1768,9 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
    * 配った控えと手元のものが同じか、これが無いと分からない。
    * コードを変えたら必ず上げること（GAS 側の CONFIG.APP_VERSION と同じ考え方）。
    */
-  const APP_VERSION = '1.23.0';
+  const APP_VERSION = '1.25.0';
+  /** Excel のメモの作成者の欄に出す名前 */
+  const APP_NAME_ = 'シフト表エディタ';
   const STORE_KEY = 'shiftgrid.db.v1';      // マスタ
   const CELLS_KEY = 'shiftgrid.cells.v1';   // シフトの中身（月ごとの注記も含む）
   /** 月ごとの注記のキー。'memo|yyyy-mm' で values に同居させる */
@@ -1774,7 +1809,51 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
   const handKey = (row, c) =>
     'hand:' + row.key + '|' + curYm + '|' + (days[c] ? days[c].day : c + 1);
   const isHand = (row, c) => values.get(handKey(row, c)) === '1';
+  /**
+   * セルのコメント（「18時まで」など）。記号とは別の層で、行キーの前に 'cmt:' を付けて values に同居させる。
+   * 記号・集計・自動生成には効かない。画面は左上の赤い三角、Excel はセルのメモ、紙は記号の下の小さい字（現場の要望 2026-12）
+   */
+  const CMT_MAX = 40;
+  const cmtKey = (row, c) =>
+    'cmt:' + row.key + '|' + curYm + '|' + (days[c] ? days[c].day : c + 1);
+  const getCmt = (row, c) => values.get(cmtKey(row, c)) || '';
   const markOf = id => (DB.marks || []).find(m => m.id === id) || null;
+  /**
+   * 1つのセルに押せる色の印の数。薬品発注と備品発注が同じ日に重なるような日は、2つ押すと
+   * 1つ目の印の色 → 2つ目の印の色 のグラデーションで塗る（現場の要望 2026-12）。
+   * 値は 'mk1' か 'mk1,mk2'（押した順）。前の版の値（id 1つ）もそのまま読める
+   */
+  const MARK_MAX = 2;
+  const markIdsOf_ = v => String(v || '').split(',').filter(Boolean).slice(-MARK_MAX);
+  /** 印を押す。あれば外し、無ければ後ろに足す（多すぎれば先に押したほうを落とす） */
+  const toggleMarkIds_ = (v, id) => {
+    const a = markIdsOf_(v), i = a.indexOf(id);
+    if (i >= 0) a.splice(i, 1); else a.push(id);
+    return a.slice(-MARK_MAX).join(',');
+  };
+  /**
+   * セルの塗り [1色目, 2色目]（markBg_ に渡す）。印が2つなら それぞれの色、1つなら その印の色と2色目。
+   * 色の無い印・消された印は数えない
+   * @return {Array} 塗らないなら [null, null]
+   */
+  function markColors_(v) {
+    const ms = markIdsOf_(v).map(markOf).filter(m => m && safeColor_(m.color));
+    if (ms.length >= 2) return [ms[0].color, ms[1].color];
+    if (ms.length === 1) return [ms[0].color, safeColor_(ms[0].color2) ? ms[0].color2 : null];
+    return [null, null];
+  }
+  /** 色の印のグラデーションの向き（左 → 右）。Excel の gradientFill の degree と同じ角度で持つ */
+  const MARK_GRAD_DEG = 0;
+  /**
+   * 色の印の背景（CSS）。2色目（color2）があれば、1色目から2色目へのグラデーション。
+   * **色として読めないものは使わない**（style 属性に連結するので safeColor_ を通す）
+   * @return {string} 塗らないなら ''
+   */
+  function markBg_(c1, c2) {
+    const a = safeColor_(c1), b = safeColor_(c2);
+    if (a && b) return 'linear-gradient(' + (90 + MARK_GRAD_DEG) + 'deg,' + a + ',' + b + ')';
+    return a || '';
+  }
   /**
    * 色として通すのは `#rrggbb` だけ。それ以外は null。
    * **取り込んだ JSON の色はそのまま信用しない。** 色は style 属性や xlsx の XML に
@@ -2029,6 +2108,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       rules: {
         // 曜日別の必要人数と休業日は 店舗営業マスタ が正。ここには置かない
         docRows: DOC_ROWS_DEFAULT,       // 医師名欄の行数
+        noteRows: NOTE_ROWS_DEFAULT,     // 備考欄の行数
         busyDocN: DOC_BUSY_DEFAULT,      // 「◯診出勤」を数えはじめる医師数
         // 日ごとに配る記号の数。マスタの並び順の先頭から 早番・遅半 に当て、
         // 余った人は最後の記号（遅番）になる。
@@ -2210,7 +2290,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     // 印の色を検める。取り込み（データ書き出しタブ）・保存フォルダ・localStorage の
     // どこから来た値でもここを通る。色として読めないものは「色なし」にする
     db.marks = db.marks.filter(m => m && typeof m === 'object');
-    db.marks.forEach(m => { m.color = safeColor_(m.color) || ''; });
+    db.marks.forEach(m => { m.color = safeColor_(m.color) || ''; m.color2 = safeColor_(m.color2) || ''; });
     if (!db.marks.length) db.marks = seed.marks;
     /**
      * あとから足した印を、前のデータにも一度だけ足す。足したことは marksAdded に記し、
@@ -2236,6 +2316,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     db.rules = db.rules || {};
     if (!db.finalized || typeof db.finalized !== 'object') db.finalized = {};   // 月の確定（あとから足した）
     if (db.rules.docRows === undefined) db.rules.docRows = seed.rules.docRows;
+    if (db.rules.noteRows === undefined) db.rules.noteRows = seed.rules.noteRows;
     if (db.rules.busyDocN === undefined) db.rules.busyDocN = seed.rules.busyDocN;
     if (db.rules.softCons === undefined) db.rules.softCons = seed.rules.softCons;
     if (db.rules.minOnDuty === undefined) db.rules.minOnDuty = seed.rules.minOnDuty;
@@ -3007,7 +3088,9 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     });
 
     push({ kind: 'band', label: '備考', sec: 'cl' });
-    push({ kind: 'note', key: 'note', label: '備考', sec: 'cl' });
+    for (let i = 0; i < noteRowCount_(); i++) {
+      push({ kind: 'note', key: noteKey_(i), label: i ? '備考 ' + (i + 1) : '備考', sec: 'cl' });
+    }
 
     push({ kind: 'agg', label: '医師数(診)',   calc: 'doc', sec: 'agg' });
     push({ kind: 'agg', label: '薬剤師出勤数', calc: 'pharm', sec: 'agg' });
@@ -3663,6 +3746,31 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     }
     autoOpenFor_(ROWS[r]);  // その欄に押せる群を開く
     updatePaletteState();   // 押せないスタンプを薄くする
+    syncCmtBox_();
+  }
+  /** コメント欄を、選んだセルに合わせる。社員のセルでなければ書けない */
+  function syncCmtBox_() {
+    const box = $('cellCmt');
+    if (!box) return;
+    const row = sel ? ROWS[sel.r] : null;
+    const ok = !!(row && row.kind === 'staff' && days[sel.c] && days[sel.c].inMonth);
+    box.disabled = !ok;
+    box.value = ok ? getCmt(row, sel.c) : '';
+  }
+  /** 選んだセルのコメントを書く。空なら消す */
+  function setCmt_(text) {
+    try {
+      const row = sel ? ROWS[sel.r] : null;
+      if (!row || row.kind !== 'staff' || !days[sel.c] || !days[sel.c].inMonth) return;
+      const t = String(text || '').trim().slice(0, CMT_MAX);
+      if (t === getCmt(row, sel.c)) return;
+      markEdited_('コメント');
+      if (t) values.set(cmtKey(row, sel.c), t); else values.delete(cmtKey(row, sel.c));
+      paintCell(row, sel.c);
+      recalc();                          // 保存もここを通る
+    } catch (e) {
+      console.error('[setCmt_] ' + e.message);
+    }
   }
   /** そのスタンプをその行に押してよいか。押せない理由も返す */
   function stampRejectReason(row, st) {
@@ -4001,14 +4109,24 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     swapMode = { stage: 'pick' };
     $('swapBtn').classList.add('on');
     $('swapBtn').setAttribute('aria-pressed', 'true');
+    if ($('swapCancelBtn')) $('swapCancelBtn').hidden = false;
     swapStat_('入れ替え: 公休・早番・遅番にしたい日（その人の行の日）を押してください（Esc でやめる）');
     swapPanel_(null);
     swapPaint_();
+  }
+  /** 入れ替えをやめるボタン（何も変えずに抜ける）。案や選択肢の枠の中に置く */
+  function swapCancelButton_() {
+    const b = el('button', 'swapback swapcancel', '× やめる');
+    b.type = 'button';
+    b.title = '入れ替えをやめて、何も変えずに戻ります（Esc でも同じ）';
+    b.addEventListener('click', () => endSwap_('入れ替えをやめました'));
+    return b;
   }
   function endSwap_(msg) {
     swapMode = null;
     const b = $('swapBtn');
     if (b) { b.classList.remove('on'); b.setAttribute('aria-pressed', 'false'); }
+    if ($('swapCancelBtn')) $('swapCancelBtn').hidden = true;
     swapClearPaint_(false);
     swapPanel_(null);
     swapStat_(msg || '');
@@ -4035,6 +4153,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       b.addEventListener('click', () => withBusy_('入れ替えの案を作っています…', () => swapOffer_(r, t, k)));
       box.appendChild(b);
     });
+    box.appendChild(swapCancelButton_());
     box.hidden = false;
     swapPlaceWant_();
     if (first) first.focus({ preventScroll: true });
@@ -4190,6 +4309,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       swapPreview_(null);
     });
     box.appendChild(back);
+    box.appendChild(swapCancelButton_());
     box.hidden = false;
     swapPlaceMate_();
     if (first) first.focus({ preventScroll: true });
@@ -4260,12 +4380,13 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     markEdited_();
     if (st.kind === 'mark') {
       // 記号は消さない。背景だけを塗る。同じ色をもう一度押すと外す
+      // 1つのセルに2つまで押せる（2つ目を押すとグラデーション。MARK_MAX）
       const k = markKey(row, c);
       const auto = values.get(omarkKey(row, c));
-      if (values.get(k) === st.value) values.delete(k); else values.set(k, st.value);
-      // 手で付け替えた印は、自動生成で外さない。自動で付いた発注担当の印を外したなら、次も付けない
-      if (auto && auto !== OMARK_OFF && !values.get(k)) values.set(omarkKey(row, c), OMARK_OFF);
-      else if (values.get(k)) values.delete(omarkKey(row, c));
+      const next = toggleMarkIds_(values.get(k), st.value);
+      if (next) values.set(k, next); else values.delete(k);
+      // 自動で付いた発注担当の印を手で外したなら、次も付けない。残っていれば目印も残す（次の自動生成はその印だけ外す）
+      if (auto && auto !== OMARK_OFF && markIdsOf_(next).indexOf(auto) < 0) values.set(omarkKey(row, c), OMARK_OFF);
     } else if (st.kind === 'clear') {
       // 消去は記号と色の両方を落とす
       setV(row, c, '');
@@ -4273,6 +4394,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       values.delete(omarkKey(row, c));
       values.delete(handKey(row, c));
       values.delete(swapKey(row, c));
+      values.delete(cmtKey(row, c));
     } else {
       setV(row, c, st.value);
       // 社員の欄に手で入れたら印を付ける（休みも出勤も）。自動生成はこの印のあるセルを書き換えない
@@ -4401,8 +4523,8 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     const swapped = row.kind === 'staff' && !!t && isSwapped(row, c);
     cell.classList.toggle('swapped', swapped);
     // 色の印。記号は消さず、背景だけを塗る（実物は記号と色が同じセルに同居する）
-    const mk = row.kind === 'staff' ? markOf(getMark(row, c)) : null;
-    cell.style.background = mk ? mk.color : '';
+    const mc = row.kind === 'staff' ? markColors_(getMark(row, c)) : [null, null];
+    cell.style.background = markBg_(mc[0], mc[1]);
     cell.classList.toggle('na', naDay_(row, c));
     // 記号が無い日は要判断（公休枠を超えたぶん）。見て分かるようにする。
     // **手動配置の人（派遣）には付けない。** 派遣は空欄が正常で、
@@ -4410,10 +4532,14 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     const todo = row.kind === 'staff' && !t && days[c].inMonth && !naDay_(row, c)
       && !!row.staff && row.staff.rule !== RULE_MANUAL;
     cell.classList.toggle('todo', todo);
+    const cmt = row.kind === 'staff' ? getCmt(row, c) : '';
+    cell.classList.toggle('cmt', !!cmt);
     cell.title = [
+      cmt ? 'コメント: ' + cmt : '',
       swapped ? '入れ替えた記号（自動生成は書き換えません。もう一度入れ替えられます）'
         : hand ? '手で入れた記号（自動生成は書き換えません）' : '',
-      mk ? mk.label + (mk.desc ? '（' + mk.desc + '）' : '') : '',
+      row.kind === 'staff' ? markIdsOf_(getMark(row, c)).map(markOf).filter(Boolean)
+        .map(m => m.label + (m.desc ? '（' + m.desc + '）' : '')).join('＋') : '',
       todo ? '公休枠を超えるため空けてあります。有休・夏休を割り当ててください' : ''
     ].filter(Boolean).join(' / ');
   }
@@ -4555,7 +4681,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       marks.forEach(m => {
         const one = el('span', 'mkline');
         const sw = el('i', 'sw');
-        sw.style.background = m.color;
+        sw.style.background = markBg_(m.color, m.color2);
         one.appendChild(sw);
         one.appendChild(document.createTextNode(
           m.label + (m.desc ? '（' + m.desc + '）' : '')));
@@ -5714,8 +5840,10 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       Array.from(values.keys()).forEach(k => {
         if (k.indexOf('omark:') !== 0 || k.split('|')[1] !== curYm) return;
         if (values.get(k) === OMARK_OFF) return;          // 手で外した日。付け直さないので目印は残す
+        // 自動で付けた印だけを外す。手で重ねて押した印は残す
         const mk = 'mark:' + k.slice('omark:'.length);
-        if (values.get(mk) === values.get(k)) values.delete(mk);
+        const rest = markIdsOf_(values.get(mk)).filter(id => id !== values.get(k)).join(',');
+        if (rest) values.set(mk, rest); else values.delete(mk);
         values.delete(k);
       });
       const mark = (DB.marks || []).find(k => k.id === DB.rules.orderMark);
@@ -5726,9 +5854,11 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
         for (let c = 0; c < DAY_COLS; c++) {
           if (!orderDayFor_(s, c)) continue;
           if (!isWork(get(row, c))) { miss.push(days[c].day + '日（' + s.name + '）'); continue; }
-          if (!mark || getMark(row, c)) continue;          // 手で付けた印は残す
+          // 手で付けた印は残し、その後ろに重ねる（2つまで。もう埋まっていれば付けない）
+          const ids = markIdsOf_(getMark(row, c));
+          if (!mark || ids.indexOf(mark.id) >= 0 || ids.length >= MARK_MAX) continue;
           if (values.get(omarkKey(row, c)) === OMARK_OFF) continue;   // 手で外した日は付けない
-          values.set(markKey(row, c), mark.id);
+          values.set(markKey(row, c), ids.concat(mark.id).join(','));
           values.set(omarkKey(row, c), mark.id);
         }
       });
@@ -7281,6 +7411,41 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
               }
             }
           }
+          // 店の上限で埋まった日に置く。その日に出ているほかの人を別の日へ動かして、席を空けてから置く
+          for (const u of fullFor(p)) if (vacateAdd(p, u, [])) return true;
+        }
+        return false;
+      };
+      /*
+       * 店の上限で埋まった日（u）に置くための手。月末の週の営業日が少ないと、全員の残りの出勤が
+       * そこへ寄って上限で止まり、出勤日数を使い切る前に自動生成が終わっていた（現場の指摘 2026-12）。
+       * u に出ているほかの人（q）を空いている日（e）へ動かしてから、u に置く
+       */
+      const fullFor = p => open.filter(u => freeFor(p, u) && on[pool][u] >= needAt[pool][u].max);
+      const vacateAdd = (p, u, pre) => {
+        for (const q of mine) {
+          if (q === p || !movable(q, u)) continue;
+          for (const e of open) {
+            if (e === u || !freeFor(q, e) || on[pool][e] >= needAt[pool][e].max) continue;
+            if (attempt(pre.concat([[q, u, e], [p, null, u]]))) return true;
+          }
+        }
+        return false;
+      };
+      // 上の手に、自分の出勤も1日動かす（連勤・週の上限の空きを作る）形を足したもの。
+      // 手数が多いので、ほかの動かし方がすべて効かなくなってから試す
+      const tryAddDeep = () => {
+        for (const p of mine) {
+          if (p.left <= 0) continue;
+          for (const u of fullFor(p)) {
+            for (const b of open) {
+              if (b === u || !movable(p, b)) continue;
+              for (const a of open) {
+                if (a === b || a === u || !freeFor(p, a) || on[pool][a] >= needAt[pool][a].max) continue;
+                if (vacateAdd(p, u, [[p, b, a]])) return true;
+              }
+            }
+          }
         }
         return false;
       };
@@ -7339,7 +7504,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       };
 
       for (let guard = 0; guard < 600; guard++) {
-        if (!(tryAdd() || trySingle() || tryMutual() || tryChain())) break;
+        if (!(tryAdd() || trySingle() || tryMutual() || tryChain() || tryAddDeep())) break;
       }
     };
     ['pharm', 'clerk'].forEach(improve);
@@ -7596,6 +7761,8 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     ],
     mark: [
       { key: 'color', head: '色',     type: 'color' },
+      // 2色目。入れると、セルが 1色目 → 2色目 のグラデーションになる（現場の要望 2026-12）
+      { key: 'color2', head: '2色目（グラデーション）', type: 'color', optional: true },
       { key: 'label', head: '意味',   type: 'text', w: 130 },
       { key: 'desc',  head: '但し書き（凡例に出ます）', type: 'text', w: 260 },
       { key: 'order', head: '表示順', type: 'num', min: 1, max: 99 }
@@ -8366,13 +8533,30 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
         });
         wrap.appendChild(box);
       }
-      ip.value = /^#[0-9a-f]{6}$/i.test(rec[col.key] || '') ? rec[col.key] : '#ffd966';
+      const has = /^#[0-9a-f]{6}$/i.test(rec[col.key] || '');
+      ip.value = has ? rec[col.key] : (col.optional ? '#ffffff' : '#ffd966');
       ip.style.width = '44px';
       ip.style.height = '24px';
       ip.style.padding = '0';
-      ip.addEventListener('change', () => { rec[col.key] = ip.value; commit(); });
-      const code = el('span', 'unit', ip.value);
+      const code = el('span', 'unit', col.optional && !has ? 'なし' : ip.value);
       ip.addEventListener('input', () => { code.textContent = ip.value; });
+      // 無くてもよい色（色の印の2色目）。「使う」を外すと消す
+      let use = null;
+      if (col.optional) {
+        use = document.createElement('input');
+        use.type = 'checkbox';
+        use.checked = has;
+        use.title = '使う（外すと1色で塗ります）';
+        use.addEventListener('change', () => {
+          rec[col.key] = use.checked ? ip.value : '';
+          ip.disabled = !use.checked;
+          code.textContent = use.checked ? ip.value : 'なし';
+          commit();
+        });
+        ip.disabled = !has;
+        wrap.appendChild(use);
+      }
+      ip.addEventListener('change', () => { rec[col.key] = ip.value; if (use) use.checked = true; commit(); });
       wrap.appendChild(ip);
       wrap.appendChild(code);
       td.appendChild(wrap);
@@ -8622,6 +8806,11 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       { key: 'busyDocN', label: '「◯診出勤」を数えはじめる医師数', type: 'num', unit: '診',
         min: 1, max: DOC_ROWS_MAX, sync: true },
       { note: '右の集計列の見出しと数え方が変わります。' }
+    ]},
+    { title: '備考欄', items: [
+      { key: 'noteRows', label: '備考欄の行数', type: 'num', unit: '行', min: NOTE_ROWS_MIN, max: NOTE_ROWS_MAX },
+      { note: '同じ日に書くことが重なるときに増やします。Excel・PDF にも同じ行数で出ます。'
+             + '減らしても入力済みの備考は消えず、表示されなくなるだけです。' }
     ]},
     { title: '連続と休み', items: [
       { key: 'maxConsDefault', label: '連続出勤の上限（既定値）', type: 'num', unit: '日', min: 1, max: 14 },
@@ -9082,6 +9271,12 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
   });
   $('undoBtn').addEventListener('click', undoOnce_);
   $('swapBtn').addEventListener('click', () => { if (swapMode) endSwap_('入れ替えをやめました'); else startSwap_(); });
+  $('swapCancelBtn').addEventListener('click', () => { if (swapMode) endSwap_('入れ替えをやめました'); });
+  $('cellCmt').addEventListener('change', e => setCmt_(e.target.value));
+  $('cellCmt').addEventListener('keydown', e => {
+    e.stopPropagation();                 // 表のキー操作（数字キーのスタンプなど）に取られない
+    if (e.key === 'Enter') { setCmt_(e.target.value); e.target.blur(); }
+  });
   // 表の段のスクロールは段ごとに起きるので、捕まえる側（capture）で拾う
   const swapFollow_ = () => {
     if (!swapMode) return;
@@ -9286,7 +9481,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       if (!isInput(row)) return;
       // 記号のほか、色の印（mark:）と手で入れた休みの印（hand:）も控える。
       // 落とすと、戻したあとの自動生成が手で入れた公休を書き換えてしまう
-      ['', 'mark:', 'hand:', 'swap:', 'omark:'].forEach(pre => {
+      ['', 'mark:', 'hand:', 'swap:', 'omark:', 'cmt:'].forEach(pre => {
         const line = {};
         for (let c = 0; c < DAY_COLS; c++) {
           if (!days[c].inMonth) continue;
@@ -10231,7 +10426,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
         .filter(n => !/mkrow/.test(n.className || ''))
         .map(n => n.textContent.trim()).filter(Boolean),
       marks: byOrder(DB.marks || []).filter(k => k.label)
-        .map(k => ({ color: k.color, label: k.label + (k.desc ? '（' + k.desc + '）' : '') })),
+        .map(k => ({ color: k.color, color2: safeColor_(k.color2) || null, label: k.label + (k.desc ? '（' + k.desc + '）' : '') })),
       memo: String($('monthMemo').value || '').split(/\r?\n/).filter(t => t.trim()),
       cols: (rows[0] ? rows[0].cells.length : 1),
       dayCols: DAY_COLS,          // どこから集計列かをサーバが列幅に使う
@@ -10315,6 +10510,28 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
    * 色も画面の色ではなく、見本の色（土曜 青・日祝 赤・出られない日 灰）を当てる。
    * 書き出し側（buildTemplateXlsx_）は DB も DOM も見ない。
    */
+  /**
+   * Excel のプルダウンに出す記号。**配列を受けて配列を返すだけ。**
+   * その人の使える出勤記号（社員マスタ「使える記号」）と、休みの記号（公休・希望休・有休・夏休など）を
+   * シフトパターンの並び順で返す。使える記号が未設定なら出勤記号をすべて出す
+   * @param {Object} staff 社員マスタの行
+   * @param {Array} pats 並び順にしたシフトパターン
+   * @return {string[]}
+   */
+  function pickSymsOf_(staff, pats) {
+    const mine = (staff && staff.patterns) || [];
+    return pats.filter(p => p.sym && (!p.work || !mine.length || mine.indexOf(p.sym) >= 0)).map(p => p.sym);
+  }
+
+  /**
+   * 書き出しの備考欄（行ごとの値）。前の形（tm.note に1行だけ）も読む。**配列を受けて返すだけ**
+   * @return {Array<string[]>} 少なくとも1行
+   */
+  function notesOf_(tm) {
+    const list = Array.isArray(tm.notes) && tm.notes.length ? tm.notes : [tm.note || []];
+    return list.map(v => v || []);
+  }
+
   function templateModel_() {
     const y = Number($('yy').value), m = Number($('mm').value);
     const oneOn = oneOnLayout_(oneOnRows_(), m);
@@ -10322,10 +10539,12 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       const out = [];
       for (let c = 0; c < DAY_COLS; c++) {
         const inM = days[c] && days[c].inMonth;
-        const mk = inM ? markOf(getMark(r, c)) : null;
+        const mc = inM ? markColors_(getMark(r, c)) : [null, null];   // 印が2つ・2色目のある印はグラデーション
         out.push({
           v: inM ? get(r, c) : '',
-          bg: mk && mk.color ? mk.color : null,
+          bg: mc[0],
+          bg2: mc[0] ? mc[1] : null,
+          cmt: inM && r.kind === 'staff' ? getCmt(r, c) : '',   // セルのコメント
           na: !!(inM && naDay_(r, c))          // 出られない日。色は「出力の色」の灰
         });
       }
@@ -10333,10 +10552,12 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     };
     // 集計の値。Excel は数式で入れるので使わない。PDF（紙）はこの値をそのまま刷る
     const doc = docCounts_();
-    const staffOf = role => ROWS.filter(r => r.kind === 'staff' && r.role === role)
-      .map(r => ({ name: r.label, cells: line(r), agg: AGG_COLS.map((a, i) => rowAggOf_(r, i, doc)) }));
     const pats = byOrder(DB.patterns);
-    const noteRow = ROWS.find(r => r.kind === 'note');
+    const staffOf = role => ROWS.filter(r => r.kind === 'staff' && r.role === role)
+      .map(r => ({ name: r.label, cells: line(r), agg: AGG_COLS.map((a, i) => rowAggOf_(r, i, doc)),
+        // 事務の行は、Excel でプルダウンから記号を選べるようにする（その人の使える出勤記号と、休みの記号）
+        pick: role === 'clerk' ? pickSymsOf_(r.staff, pats) : null }));
+    const noteRows = ROWS.filter(r => r.kind === 'note');
     const dayAgg = {};
     ['doc', 'pharm', 'clerk', 'short'].forEach(k => {
       dayAgg[k] = days.map((d, c) => (d.inMonth ? dayAggOf_(k, c, doc) : null));
@@ -10355,11 +10576,11 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       })),
       doctors: ROWS.filter(r => r.kind === 'doctor').map(r => line(r).map(x => x.v)),
       groups: ['pharm', 'dispatch', 'clerk'].map(role => ({ role: role, rows: staffOf(role) })),
-      note: noteRow ? line(noteRow).map(x => x.v) : [],
+      notes: noteRows.map(r => line(r).map(x => x.v)),   // 備考欄。行ごと
       legend: pats.filter(p => p.work).map(p => p.sym + '　' + p.label
         + (p.start && p.end ? '　' + p.start + '～' + p.end : '')),
       marks: byOrder(DB.marks || []).filter(k => k.label)
-        .map(k => ({ color: k.color, label: k.label + (k.desc ? '（' + k.desc + '）' : '') })),
+        .map(k => ({ color: k.color, color2: safeColor_(k.color2) || null, label: k.label + (k.desc ? '（' + k.desc + '）' : '') })),
       memo: memoLinesFor_($('monthMemo').value, oneOn, byOrder(DB.marks || []).map(k => k.label)),
       oneOn: oneOn,
       calc: {
@@ -10390,6 +10611,8 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     DAY_CHARS: 2.6,       // 日の列（幅 5.5）1列に入る全角の字数。色の印の説明が 1on1 の表に隠れないよう、表をずらす幅に使う
     STORE_COL: 18         // 店名を置く列（R）
   });
+  /** Excel のプルダウン（入力規則のリスト）に書ける字数の上限 */
+  const XL_DV_MAX = 255;
 
   /**
    * 見本の様式の .xlsx を組む。**配列を受けてバイト列を返すだけ**（DOM・DB を見ない）。
@@ -10421,7 +10644,8 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       const f = fontId({ name: o.fn || '游ゴシック', sz: o.sz || 11, b: o.b !== false, color: o.ink || '' });
       let fi = 0;
       if (safeColor_(o.bg)) {
-        const hex = o.bg.toUpperCase();
+        // 2色目があればグラデーション（'#AAAAAA>#BBBBBB' の形で登録する）
+        const hex = o.bg.toUpperCase() + (safeColor_(o.bg2) ? '>' + o.bg2.toUpperCase() : '');
         fi = fills.indexOf(hex);
         if (fi < 0) { fills.push(hex); fi = fills.length - 1; }
       }
@@ -10484,6 +10708,8 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
 
     /* 社員（薬剤師 → 派遣 → 事務。帯は入れない。見本と同じ） */
     const staffAt = { pharm: [], dispatch: [], clerk: [] };
+    const notesAt = [];                       // セルのコメント（Excel のメモ）。{ ref, row, col, text }
+    const pickAt = [];                        // プルダウンを付ける行（事務）。{ n: 行番号, syms: 記号 }
     // 区分ごとの縞。氏名はテーマの色、シフトの欄は 1行目 = 薄い色 / 2行目 = 白（bandOf_）。右の集計も同じ
     const zebra = {};
     tm.groups.forEach(g => g.rows.forEach((p, k) => {
@@ -10491,16 +10717,22 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       const z = bandOf_(k, g.role, K);
       zebra[r.n] = z;
       put(r, 0, p.name, { bd: 'all', bg: K.NAME_BG[g.role] || null });
+      p.cells.forEach((x, c) => { if (x.cmt) notesAt.push({ ref: L(c + 1) + r.n, row: r.n - 1, col: c + 1, text: x.cmt, by: p.name }); });
       p.cells.forEach((x, c) => put(r, c + 1, x.v,
-        { bd: 'all', bg: x.bg || (x.na || !tm.days[c].inMonth ? K.GREY : z) }));
+        { bd: 'all', bg: x.bg || (x.na || !tm.days[c].inMonth ? K.GREY : z), bg2: x.bg ? x.bg2 : null }));
       sep(r);
       staffAt[g.role].push(r.n);
+      if (p.pick && p.pick.length) pickAt.push({ n: r.n, syms: p.pick });
     }));
 
     /* 備考（見本の「銀行」の行。小さい字で、上だけ罫線） */
-    const rn = add(T.H_NOTE);
-    put(rn, 0, '備考', { sz: 8, bd: 'top' });
-    for (let c = 0; c < DAY_COLS; c++) put(rn, c + 1, tm.note[c] || '', { sz: 8, bd: 'top' });
+    // 行数は備考欄の行数（noteRowCount_）。上だけ罫線は1行目だけ（見本と同じ）。2行目からは見出しを空ける
+    notesOf_(tm).forEach((vals, i) => {
+      const rn = add(T.H_NOTE);
+      const o = { sz: 8, bd: i ? 'none' : 'top' };
+      put(rn, 0, i ? '' : '備考', o);
+      for (let c = 0; c < DAY_COLS; c++) put(rn, c + 1, vals[c] || '', o);
+    });
 
     /* 下の集計（医師数・薬剤師出勤数・事務員出勤数・過不足） */
     add(T.H_NOTE);
@@ -10572,7 +10804,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       const r = add(T.H_ROW);
       const k0 = tm.marks[j];
       if (k0) {
-        put(r, 1, '', { bg: k0.color, b: false });
+        put(r, 1, '', { bg: k0.color, bg2: k0.color2, b: false });
         put(r, 2, k0.label, { left: true });
       }
       if (!oo) continue;
@@ -10602,7 +10834,8 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     };
     const sheetXml = [
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
-      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+        + ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">',
       '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>',
       '<sheetViews><sheetView tabSelected="1" zoomScale="' + T.ZOOM + '" zoomScaleNormal="' + T.ZOOM
         + '" workbookViewId="0">',
@@ -10624,12 +10857,42 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     sheetXml.push('</sheetData>');
     sheetXml.push('<mergeCells count="' + merges.length + '">'
       + merges.map(x => '<mergeCell ref="' + x + '"/>').join('') + '</mergeCells>');
+    /*
+     * 事務の行のプルダウン（データの入力規則・リスト）。月の中の日だけ。記号が同じ行はまとめる。
+     * 一覧にない字も打てるよう、止めずに注意だけ出す（errorStyle="warning"）。集計は数式なので、選び直すと付いてくる
+     */
+    const inMonthRefs = n => {
+      const out = [];
+      let a = -1;
+      for (let c = 0; c <= DAY_COLS; c++) {
+        const inM = c < DAY_COLS && tm.days[c].inMonth;
+        if (inM && a < 0) a = c;
+        if (!inM && a >= 0) { out.push(L(a + 1) + n + (c - 1 > a ? ':' + L(c) + n : '')); a = -1; }
+      }
+      return out;
+    };
+    const dv = {};
+    pickAt.forEach(x => {
+      const list = x.syms.join(',');
+      if (list.length > XL_DV_MAX) return;     // Excel のリストは 255 字まで
+      (dv[list] = dv[list] || []).push.apply(dv[list], inMonthRefs(x.n));
+    });
+    const dvKeys = Object.keys(dv).filter(k => dv[k].length);
+    if (dvKeys.length) {
+      sheetXml.push('<dataValidations count="' + dvKeys.length + '">' + dvKeys.map(k =>
+        '<dataValidation type="list" errorStyle="warning" allowBlank="1" showInputMessage="1" showErrorMessage="1"'
+        + ' errorTitle="' + xmlEsc_('シフトの記号') + '" error="' + xmlEsc_('一覧にない記号です。このまま入れますか？') + '"'
+        + ' sqref="' + dv[k].join(' ') + '"><formula1>' + xmlEsc_('"' + k + '"') + '</formula1></dataValidation>').join('')
+        + '</dataValidations>');
+    }
     sheetXml.push('<printOptions horizontalCentered="1"/>',
       '<pageMargins left="0.236" right="0" top="0.748" bottom="0.748" header="0.315" footer="0.315"/>',
       '<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="1"/>',
       // 医師の来ない日は医師欄が空で、Excel が「空のセルを参照」の緑の印を出す。意図どおりなので消す
       '<ignoredErrors><ignoredError sqref="A1:' + L(LASTCOL) + rows.length
         + '" emptyCellReference="1" formula="1" formulaRange="1"/></ignoredErrors>',
+      // セルのコメント。メモの本文（comments1.xml）と、Excel が表示に使う VML（vmlDrawing1.vml）を添える
+      notesAt.length ? '<legacyDrawing r:id="rId1"/>' : '',
       '</worksheet>');
 
     const side = (k, on) => on ? '<' + k + ' style="thin"><color auto="1"/></' + k + '>' : '<' + k + '/>';
@@ -10649,8 +10912,11 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       '<fills count="' + fills.length + '">',
       fills.map(f => (f === 'none' || f === 'gray125')
         ? '<fill><patternFill patternType="' + f + '"/></fill>'
-        : '<fill><patternFill patternType="solid"><fgColor rgb="FF' + f.slice(1)
-          + '"/><bgColor indexed="64"/></patternFill></fill>').join(''),
+        : f.indexOf('>') > 0
+          ? '<fill><gradientFill degree="' + MARK_GRAD_DEG + '">' + f.split('>').map((h, i) =>
+            '<stop position="' + i + '"><color rgb="FF' + h.slice(1) + '"/></stop>').join('') + '</gradientFill></fill>'
+          : '<fill><patternFill patternType="solid"><fgColor rgb="FF' + f.slice(1)
+            + '"/><bgColor indexed="64"/></patternFill></fill>').join(''),
       '</fills>',
       '<borders count="' + BORDERS.length + '">' + BORDERS.map(borderXml).join('') + '</borders>',
       '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>',
@@ -10665,7 +10931,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     ];
 
     const sheetName = 'R' + (tm.year - WAREKI_BASE) + '.' + tm.month + '月';
-    return xlsxPackage_(sheetName, sheetXml.join(''), stylesXml.join(''));
+    return xlsxPackage_(sheetName, sheetXml.join(''), stylesXml.join(''), notesAt.length ? cellNotesXml_(notesAt) : null);
   }
 
   /**
@@ -10789,7 +11055,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     const AGG_ROWS = [['doc', '医師数(診)'], ['pharm', '薬剤師出勤数'], ['clerk', '事務員出勤数'], ['short', '過不足']];
 
     // 高さ: 日付・曜日 / 医師 / 再掲 / 社員 / 備考 / 空き / 下の集計
-    const nRows = 2 + tm.doctors.length + 1 + nStaff + 1 + 1 + AGG_ROWS.length;
+    const nRows = 2 + tm.doctors.length + 1 + nStaff + notesOf_(tm).length + 1 + AGG_ROWS.length;
     const legend = tm.legend;                 // 勤務の記号と時間だけ。休みの記号は書かない
     const oo = tm.oneOn && tm.oneOn.per ? tm.oneOn : null;
     // 下の段: 上に凡例・注記、その下に 色の印の説明（縦）と 1on1 日程（見出し1行＋表）を横に並べる
@@ -10800,8 +11066,9 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     const zoom = total > P.PAGE_H ? P.PAGE_H / total : 1;
     const fontPt = Math.min(9, rowH * 2.835 * 0.6);           // 1mm = 2.835pt。行の6割
 
-    const td = (v, cls, bg) => '<td' + (cls ? ' class="' + cls + '"' : '')
-      + (safeColor_(bg) ? ' style="background:' + safeColor_(bg) + '"' : '') + '>' + esc(v === null || v === undefined ? '' : v) + '</td>';
+    const td = (v, cls, bg, bg2, cm) => '<td' + (cls ? ' class="' + cls + '"' : '')
+      + (markBg_(bg, bg2) ? ' style="background:' + markBg_(bg, bg2) + '"' : '') + '>' + esc(v === null || v === undefined ? '' : v)
+      + (cm ? '<span class="cm">' + esc(cm) + '</span>' : '') + '</td>';   // セルのコメントは記号の下に小さく
     const sym = v => (String(v).length > 1 ? 'b sm' : 'b');    // 「公休」など2文字は小さく
     const sep = () => td('', 'b', K.GREY);
     const aggCells = (vals, bg) => cc.aggHeads.map((h, i) => td(vals ? vals[i] : '', i === 0 ? 'l' : '', bg)).join('');
@@ -10825,11 +11092,12 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     tm.groups.forEach(g => g.rows.forEach((p, k) => {   // 区分ごとの縞（Excel と同じ）
       const z = bandOf_(k, g.role, K);
       rows.push('<tr>' + td(p.name, nmCls(p.name), K.NAME_BG[g.role] || null)
-        + p.cells.map((x, c) => td(x.v, sym(x.v), x.bg || (x.na || !tm.days[c].inMonth ? K.GREY : z))).join('')
+        + p.cells.map((x, c) => td(x.v, sym(x.v), x.bg || (x.na || !tm.days[c].inMonth ? K.GREY : z), x.bg ? x.bg2 : null, x.cmt)).join('')
         + sep() + aggCells(p.agg, z) + '</tr>');
     }));
-    rows.push('<tr>' + td('備考', 'note') + Array.from({ length: DAY_COLS }, (_, c) => td(tm.note[c] || '', 'note')).join('')
-      + '<td></td>' + blankAgg + '</tr>');
+    notesOf_(tm).forEach((vals, i) => rows.push('<tr>' + td(i ? '' : '備考', 'note')
+      + Array.from({ length: DAY_COLS }, (_, c) => td(vals[c] || '', 'note')).join('')
+      + '<td></td>' + blankAgg + '</tr>'));
     rows.push('<tr class="gap"><td colspan="' + (DAY_COLS + 2 + nAgg) + '"></td></tr>');
     AGG_ROWS.forEach(a => {
       const vals = (tm.dayAgg && tm.dayAgg[a[0]]) || [];
@@ -10855,7 +11123,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       + '<div class="ps-memo">' + lines(tm.memo) + '</div>'
       // 色の印の説明は 1on1 日程の左に縦に並べる。ちょうど 1on1 の見出しと表の行に並ぶ
       + (tm.marks.length || oo ? '<div class="ps-marks">' + tm.marks.map(k =>
-          '<div><i' + (safeColor_(k.color) ? ' style="background:' + safeColor_(k.color) + '"' : '') + '></i>' + esc(k.label) + '</div>').join('') + '</div>' : '')
+          '<div><i' + (markBg_(k.color, k.color2) ? ' style="background:' + markBg_(k.color, k.color2) + '"' : '') + '></i>' + esc(k.label) + '</div>').join('') + '</div>' : '')
       + (oo ? '<div class="ps-1on1"><div class="ps-1on1-h">【1on1日程】</div><table>'
         + Array.from({ length: oo.per }, (_, i) => '<tr>' + oo.cols.map(col => {
           const x = col[i] || { name: '', date: '', color: col[0].color };   // 空いた段も塗る（見本と同じ）
@@ -11059,7 +11327,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     byOrder(DB.marks || []).filter(m => m.label && safeColor_(m.color)).forEach(m => {
       const one = el('span');
       const i = el('i');
-      i.style.background = safeColor_(m.color);
+      i.style.background = markBg_(m.color, m.color2);
       one.appendChild(i);
       one.appendChild(document.createTextNode(m.label));
       legend.appendChild(one);
@@ -11099,7 +11367,38 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
   }
 
   /** シート1枚の .xlsx に包む */
-  function xlsxPackage_(sheetName, sheetXml, stylesXml) {
+  /**
+   * セルのコメントを Excel のメモにする。**配列を受けて文字列を返すだけ。**
+   * Excel はメモの本文（comments）と、表示の枠（VML）の両方が無いと、修復を求めるか表示しない
+   * @param {Array<{ref:string,row:number,col:number,text:string}>} list row・col は 0 から
+   * @return {{comments:string, vml:string}}
+   */
+  function cellNotesXml_(list) {
+    const comments = [
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+      '<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
+      '<authors><author>' + xmlEsc_(APP_NAME_) + '</author></authors><commentList>',
+      list.map(n => '<comment ref="' + n.ref + '" authorId="0"><text><r><rPr><sz val="9"/></rPr><t xml:space="preserve">'
+        + xmlEsc_(n.text) + '</t></r></text></comment>').join(''),
+      '</commentList></comments>'].join('');
+    const vml = [
+      '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"',
+      ' xmlns:x="urn:schemas-microsoft-com:office:excel">',
+      '<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout>',
+      '<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe">',
+      '<v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>',
+      list.map((n, i) => '<v:shape id="_x0000_s' + (1025 + i) + '" type="#_x0000_t202"'
+        + ' style="position:absolute;margin-left:80pt;margin-top:2pt;width:108pt;height:40pt;z-index:' + (i + 1) + ';visibility:hidden"'
+        + ' fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/>'
+        + '<v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>'
+        + '<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/>'
+        + '<x:Anchor>' + (n.col + 1) + ', 15, ' + n.row + ', 2, ' + (n.col + 3) + ', 15, ' + (n.row + 3) + ', 16</x:Anchor>'
+        + '<x:AutoFill>False</x:AutoFill><x:Row>' + n.row + '</x:Row><x:Column>' + n.col + '</x:Column></x:ClientData></v:shape>').join(''),
+      '</xml>'].join('');
+    return { comments: comments, vml: vml };
+  }
+
+  function xlsxPackage_(sheetName, sheetXml, stylesXml, notes) {
     const files = [
       { name: '[Content_Types].xml', text: [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
@@ -11109,6 +11408,8 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
         '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
         '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>',
         '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
+        notes ? '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>'
+          + '<Override PartName="/xl/comments1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>' : '',
         '</Types>'].join('') },
       { name: '_rels/.rels', text: [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
@@ -11131,6 +11432,16 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       { name: 'xl/styles.xml', text: stylesXml },
       { name: 'xl/worksheets/sheet1.xml', text: sheetXml }
     ];
+    if (notes) {
+      files.push({ name: 'xl/worksheets/_rels/sheet1.xml.rels', text: [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/>',
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/>',
+        '</Relationships>'].join('') });
+      files.push({ name: 'xl/comments1.xml', text: notes.comments });
+      files.push({ name: 'xl/drawings/vmlDrawing1.vml', text: notes.vml });
+    }
     return zipStore_(files.map(f => ({ name: f.name, data: utf8_(f.text) })));
   }
 
