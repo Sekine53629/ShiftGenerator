@@ -1768,7 +1768,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
    * 配った控えと手元のものが同じか、これが無いと分からない。
    * コードを変えたら必ず上げること（GAS 側の CONFIG.APP_VERSION と同じ考え方）。
    */
-  const APP_VERSION = '1.25.1';
+  const APP_VERSION = '1.25.2';
   /** Excel のメモの作成者の欄に出す名前 */
   const APP_NAME_ = 'シフト表エディタ';
   const STORE_KEY = 'shiftgrid.db.v1';      // マスタ
@@ -3690,6 +3690,9 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
            * はみ出していた。文字として置けば、中央に寄るし縮められる。
            */
           cell.appendChild(el('span', 'pv', get(row, c)));
+          // 色の印も組み立て時に塗る。ここで塗らないと、行数の変更・月の切り替え・再読み込みで
+          // 表を組み直したとき、医師名欄・備考欄の色だけが画面から消えて見えた（中身は残っていた。1.25.2）
+          fillCell_(cell, row, c);
           tr.appendChild(cell);
           continue;
         }
@@ -11076,7 +11079,9 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     HEAD_H: 11,                 // 表題の段
     GAP: 2,                     // 表題と表・表と凡例のあいだ
     LINE_H: 4.2,                // 凡例・注記の1行
-    ROW_MIN: 3.4, ROW_MAX: 6    // 表の1行の高さの下限・上限
+    ROW_MIN: 3.4, ROW_MAX: 6,   // 表の1行の高さの下限・上限（見積もり）
+    ROW_FIT_MAX: 9,             // 実際に測って合わせるときの上限。行が少ない月も紙の下まで使う
+    FIT_TOL: 0.3                // 測って合わせるときの許し（mm）
   });
 
   /**
@@ -11087,9 +11092,10 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
    * 行の高さを下限まで詰めても入らないときだけ、全体を縮める（zoom）。
    *
    * @param {Object} tm templateModel_ の形（dayAgg と各行の agg を持つ）
+   * @param {Object=} opt { rowH: 行の高さ(mm), zoom: 倍率 } 測って合わせ直すとき（fitPrintSheet_）だけ渡す
    * @return {string}
    */
-  function buildPrintSheet_(tm) {
+  function buildPrintSheet_(tm, opt) {
     const T = XL_TPL, P = PRINT_SHEET, cc = tm.calc;
     const K = outColorsOf_(tm.colors);         // 「出力の色」タブの設定（Excel と同じ）
     const esc = xmlEsc_;
@@ -11106,9 +11112,13 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     // 下の段: 上に凡例・注記、その下に 色の印の説明（縦）と 1on1 日程（見出し1行＋表）を横に並べる
     const footLines = Math.max(legend.length, tm.memo.length) + Math.max(tm.marks.length, oo ? oo.per + 1 : 0);
     const fixed = P.HEAD_H + P.GAP * 2 + footLines * P.LINE_H;
-    const rowH = Math.max(P.ROW_MIN, Math.min(P.ROW_MAX, (P.PAGE_H - fixed) / Math.max(1, nRows)));
+    // ここは見積もり。実際の高さ（注記の折り返し・セルのコメント・1on1 の表など）は
+    // 刷る直前に fitPrintSheet_ が測って、行の高さと倍率を合わせ直す（1.25.2）
+    const fit = opt || {};
+    const rowH = fit.rowH > 0 ? fit.rowH
+      : Math.max(P.ROW_MIN, Math.min(P.ROW_MAX, (P.PAGE_H - fixed) / Math.max(1, nRows)));
     const total = fixed + rowH * nRows;
-    const zoom = total > P.PAGE_H ? P.PAGE_H / total : 1;
+    const zoom = fit.zoom > 0 ? fit.zoom : fit.rowH > 0 ? 1 : total > P.PAGE_H ? P.PAGE_H / total : 1;
     const fontPt = Math.min(9, rowH * 2.835 * 0.6);           // 1mm = 2.835pt。行の6割
 
     const td = (v, cls, bg, bg2, cm) => '<td' + (cls ? ' class="' + cls + '"' : '')
@@ -11167,7 +11177,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       + ('<col style="width:' + pct(T.W_DAY) + '">').repeat(DAY_COLS + 1)
       + ('<col style="width:' + pct(T.W_AGG) + '">').repeat(nAgg) + '</colgroup>';
     const lines = arr => arr.map(t => '<div>' + esc(t) + '</div>').join('');
-    return '<div class="ps" style="zoom:' + zoom.toFixed(4) + ';--ps-row:' + rowH.toFixed(2)
+    return '<div class="ps" data-rows="' + nRows + '" style="zoom:' + zoom.toFixed(4) + ';--ps-row:' + rowH.toFixed(2)
       + 'mm;--ps-fs:' + fontPt.toFixed(2) + 'pt">'
       + '<div class="ps-head"><span class="ps-title">' + esc(tm.title) + '</span>'
       + '<span class="ps-quota">' + esc(tm.quota) + '</span>'
@@ -11189,12 +11199,73 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       + '</div>';
   }
 
+  /**
+   * 紙の表を用紙（余白の内側 PAGE_W×PAGE_H）にぴったり合わせる行の高さと倍率を、実際に測って決める。
+   * **組む関数と測る関数を受けるだけ**（DOM は触らない。試験では偽の測り方を渡す）。
+   *
+   * 見積もり（buildPrintSheet_）は行数と1行の高さから決めるので、注記が折り返す・セルにコメントがある・
+   * 1on1 の表が増えた、などで実物が見積もりより高くなり、紙からはみ出していた（現場 2026-12）。
+   *   1. 測った高さと用紙の高さの差を、表の行に割り振って行の高さを直す（幅は紙いっぱいのまま）
+   *   2. 数回くり返して、行の高さで合わせきれない分（下限まで詰めても入らない・横にはみ出す）だけ倍率で縮める
+   *
+   * @param {function(number):void} render 行の高さ(mm)を受けて組み直す
+   * @param {function():{h:number,w:number,rows:number,rowH:number}} measure 倍率 1 で測った高さ・幅(mm)と、表の行数・今の行の高さ
+   * @return {{rowH:number, zoom:number}}
+   */
+  function fitPrintSheetLoop_(render, measure) {
+    const P = PRINT_SHEET;
+    // 狙いは用紙の高さから少しだけ引いた所。ちょうどを狙うと、丸めの差で白紙の2枚目が出ることがある
+    const goal = P.PAGE_H - P.FIT_TOL * 2;
+    let m = measure();
+    for (let i = 0; i < 4 && m && m.rows > 0; i++) {
+      if (Math.abs(goal - m.h) <= P.FIT_TOL) break;
+      const next = Math.max(P.ROW_MIN, Math.min(P.ROW_FIT_MAX, m.rowH + (goal - m.h) / m.rows));
+      if (Math.abs(next - m.rowH) < 0.01) break;          // 下限か上限に当たった。これ以上は行では動かない
+      render(next);
+      m = measure();
+    }
+    if (!m) return { rowH: 0, zoom: 1 };
+    const zoom = Math.min(1, (P.PAGE_H - P.FIT_TOL) / Math.max(m.h, 1), P.PAGE_W / Math.max(m.w, 1));
+    return { rowH: m.rowH, zoom: zoom };
+  }
+
+  /** 紙の表を、画面には見せずに組んで測り、用紙にぴったり合わせる（印刷の直前） */
+  function fitPrintSheet_(box, tm) {
+    const PX = 96 / 25.4;                              // CSS の 1mm は 96/25.4 px
+    const keep = box.getAttribute('style');
+    // 画面では display:none なので測れない。見えない所に置いて測る
+    box.setAttribute('style', 'display:block !important;position:absolute;left:-20000px;top:0;visibility:hidden');
+    try {
+      const sheet = () => box.firstElementChild;
+      const measure = () => {
+        const ps = sheet();
+        if (!ps) return null;
+        ps.style.zoom = '1';                           // 倍率 1 で測る
+        return {
+          h: ps.scrollHeight / PX,
+          w: Math.max(ps.scrollWidth, ps.offsetWidth) / PX,
+          rows: Number(ps.dataset.rows) || 0,
+          rowH: parseFloat(ps.style.getPropertyValue('--ps-row')) || PRINT_SHEET.ROW_MIN
+        };
+      };
+      const render = rowH => { box.innerHTML = buildPrintSheet_(tm, { rowH: rowH, zoom: 1 }); };
+      const fit = fitPrintSheetLoop_(render, measure);
+      const ps = sheet();
+      if (ps) ps.style.zoom = fit.zoom.toFixed(4);
+    } finally {
+      if (keep === null) box.removeAttribute('style'); else box.setAttribute('style', keep);
+    }
+  }
+
   /** 紙の表を組み直す。印刷の直前に必ず呼ぶ（Ctrl+P でも、PDF ボタンでも） */
   function renderPrintSheet_() {
     const box = $('printSheet');
     if (!box) return;
     try {
-      box.innerHTML = buildPrintSheet_(templateModel_());
+      const tm = templateModel_();
+      box.innerHTML = buildPrintSheet_(tm);
+      // 実際に測って用紙にぴったり合わせる。測れなかったら見積もりのまま刷る
+      try { fitPrintSheet_(box, tm); } catch (e) { console.error('[fitPrintSheet_] ' + e.message); }
     } catch (e) {
       console.error('[renderPrintSheet_] ' + e.message + ' / ' + e.stack);
       box.textContent = '印刷用の表を作れませんでした: ' + e.message;
