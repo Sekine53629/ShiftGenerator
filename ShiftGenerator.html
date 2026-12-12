@@ -1042,7 +1042,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
 .ps-grid td.b { border: .2mm solid #000; }
 .ps-grid td.r { border-right: .2mm solid #000; }   /* 日付・医師の段の氏名欄は右の線だけ（実物と同じ） */
 .ps-grid td.l { border-left: .2mm solid #000; }    /* 集計の列は左の線だけ */
-.ps-grid td.note { border-top: .2mm solid #000; font-size: .75em; }
+.ps-grid td.note { font-size: .75em; }   /* 罫線は b（枠ごと。1.25.1） */
 .ps-grid td.dt { font-family: Arial, sans-serif; font-size: 1.1em; }
 .ps-grid td.dw { font-family: "ＭＳ Ｐゴシック", "MS PGothic", sans-serif; }
 .ps-grid td.doc, .ps-grid td.sm { font-size: .8em; letter-spacing: -.04em; }
@@ -1768,7 +1768,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
    * 配った控えと手元のものが同じか、これが無いと分からない。
    * コードを変えたら必ず上げること（GAS 側の CONFIG.APP_VERSION と同じ考え方）。
    */
-  const APP_VERSION = '1.25.0';
+  const APP_VERSION = '1.25.1';
   /** Excel のメモの作成者の欄に出す名前 */
   const APP_NAME_ = 'シフト表エディタ';
   const STORE_KEY = 'shiftgrid.db.v1';      // マスタ
@@ -3784,8 +3784,7 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       return '医師名は医師名欄にしか押せません';
     if (st.kind === 'note'   && row.kind !== 'note')
       return '備考は備考行にしか押せません';
-    if (st.kind === 'mark'   && row.kind !== 'staff')
-      return '色の印はスタッフ欄にしか押せません';
+    // 色の印は書き込める欄ならどこにでも押せる（医師名欄・スタッフ欄・備考欄。現場の要望 2026-12。1.25.1）
     return '';
   }
   const canStamp = (row, st) => !stampRejectReason(row, st);
@@ -4511,6 +4510,11 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       inp.value = t;
       const pv = cell.querySelector('.pv');
       if (pv) pv.textContent = t;         // 紙に出すのはこちら
+      // 医師名欄・備考行も色の印を押せる（1.25.1）。文字はそのまま、背景だけを塗る
+      const nc = markColors_(getMark(row, c));
+      cell.style.background = markBg_(nc[0], nc[1]);
+      cell.title = markIdsOf_(getMark(row, c)).map(markOf).filter(Boolean)
+        .map(m => m.label + (m.desc ? '（' + m.desc + '）' : '')).join('＋');
       return;
     }
     const v = cell.querySelector('.v');
@@ -10532,6 +10536,19 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     return list.map(v => v || []);
   }
 
+  /**
+   * 書き出しの備考欄の色の印（行ごと・日ごと。印の無いマスは null）。無い形（前の版）は空の配列。
+   * **配列を受けて返すだけ**
+   * @return {Array<Array<{bg:string,bg2:?string}|null>>}
+   */
+  function noteMarksOf_(tm) {
+    return Array.isArray(tm.noteMarks) ? tm.noteMarks.map(v => v || []) : [];
+  }
+  /** 書き出しの医師名欄の色の印。形は noteMarksOf_ と同じ。**配列を受けて返すだけ** */
+  function doctorMarksOf_(tm) {
+    return Array.isArray(tm.doctorMarks) ? tm.doctorMarks.map(v => v || []) : [];
+  }
+
   function templateModel_() {
     const y = Number($('yy').value), m = Number($('mm').value);
     const oneOn = oneOnLayout_(oneOnRows_(), m);
@@ -10575,8 +10592,12 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
         holiday: !!(d.inMonth && d.holiday)
       })),
       doctors: ROWS.filter(r => r.kind === 'doctor').map(r => line(r).map(x => x.v)),
+      // 医師名欄の色の印（1.25.1）。doctors と同じ並びで、印の無いマスは null
+      doctorMarks: ROWS.filter(r => r.kind === 'doctor').map(r => line(r).map(x => (x.bg ? { bg: x.bg, bg2: x.bg2 } : null))),
       groups: ['pharm', 'dispatch', 'clerk'].map(role => ({ role: role, rows: staffOf(role) })),
       notes: noteRows.map(r => line(r).map(x => x.v)),   // 備考欄。行ごと
+      // 備考欄の色の印（1.25.1）。notes と同じ並びで、印の無いマスは null。値の形（notes）は前のまま
+      noteMarks: noteRows.map(r => line(r).map(x => (x.bg ? { bg: x.bg, bg2: x.bg2 } : null))),
       legend: pats.filter(p => p.work).map(p => p.sym + '　' + p.label
         + (p.start && p.end ? '　' + p.start + '～' + p.end : '')),
       marks: byOrder(DB.marks || []).filter(k => k.label)
@@ -10692,10 +10713,14 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     sep(r3);
 
     /* 医師 */
-    const docRows = tm.doctors.map(vals => {
+    const dMarks = doctorMarksOf_(tm);         // 医師名欄の色の印（1.25.1）
+    const docRows = tm.doctors.map((vals, i) => {
       const r = add(T.H_ROW);
       put(r, 0, '', { bd: 'right' });
-      vals.forEach((v, c) => put(r, c + 1, v, { bd: 'all', bg: tm.days[c].inMonth ? null : K.GREY }));
+      vals.forEach((v, c) => {
+        const mk = dMarks[i] && dMarks[i][c];
+        put(r, c + 1, v, { bd: 'all', bg: mk ? mk.bg : (tm.days[c].inMonth ? null : K.GREY), bg2: mk ? mk.bg2 || null : null });
+      });
       sep(r);
       return r.n;
     });
@@ -10725,13 +10750,18 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       if (p.pick && p.pick.length) pickAt.push({ n: r.n, syms: p.pick });
     }));
 
-    /* 備考（見本の「銀行」の行。小さい字で、上だけ罫線） */
-    // 行数は備考欄の行数（noteRowCount_）。上だけ罫線は1行目だけ（見本と同じ）。2行目からは見出しを空ける
+    /* 備考（見本の「銀行」の行。小さい字） */
+    // 行数は備考欄の行数（noteRowCount_）。2行目からは見出しを空ける
+    // 枠は社員の行と同じく全部の罫線を引く。上だけでは、刷ったときにどの日の備考か読み取りにくい（現場の要望 2026-12）
+    const nMarks = noteMarksOf_(tm);           // 備考欄の色の印（1.25.1）
     notesOf_(tm).forEach((vals, i) => {
       const rn = add(T.H_NOTE);
-      const o = { sz: 8, bd: i ? 'none' : 'top' };
+      const o = { sz: 8, bd: 'all' };
       put(rn, 0, i ? '' : '備考', o);
-      for (let c = 0; c < DAY_COLS; c++) put(rn, c + 1, vals[c] || '', o);
+      for (let c = 0; c < DAY_COLS; c++) {
+        const mk = nMarks[i] && nMarks[i][c];
+        put(rn, c + 1, vals[c] || '', mk ? Object.assign({}, o, { bg: mk.bg, bg2: mk.bg2 || null }) : o);
+      }
     });
 
     /* 下の集計（医師数・薬剤師出勤数・事務員出勤数・過不足） */
@@ -10745,9 +10775,22 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       if (t && n === t[1] + 1) t[1] = n; else a.push([n, n]);
       return a;
     }, []);
-    const countSyms = (range, syms) => !syms.length ? '0'
-      : syms.length === 1 ? 'COUNTIF(' + range + ',' + q(syms[0]) + ')'
-      : 'SUMPRODUCT(COUNTIF(' + range + ',{' + syms.map(q).join(',') + '}))';
+    /**
+     * 記号を数える式。**部分一致**（記号を含むセルを数える。「○18」「有休※」なども拾う。現場の要望 2026-12。1.25.1）。
+     *   1つなら COUNTIF のワイルドカード、2つ以上なら「どれかを含むか」を1セル1回だけ数える。
+     *   COUNTIF を記号ごとに足すと、2つの記号を含むセル（「○▲」など）を2回数えてしまう。
+     *   ほかの記号を含む記号（「有休」に対する「有休※」）は、短いほうで拾えるので式から外す。
+     */
+    const symsForMatch = syms => syms.filter((v, i) => v && syms.indexOf(v) === i
+      && !syms.some(w => w && w !== v && String(v).indexOf(w) >= 0));
+    const wild = v => q('*' + String(v).replace(/[~*?]/g, '~$&') + '*');   // ~ * ? は COUNTIF では特別な字
+    const hasAny = (range, syms) => '((' + syms.map(v => 'ISNUMBER(FIND(' + q(v) + ',' + range + '))').join('+') + ')>0)';
+    const countSyms = (range, syms) => {
+      const u = symsForMatch(syms);
+      return !u.length ? '0'
+        : u.length === 1 ? 'COUNTIF(' + range + ',' + wild(u[0]) + ')'
+        : 'SUMPRODUCT(--' + hasAny(range, u) + ')';
+    };
     const m = cc.need;
     const needOf = d => 'MAX(1,ROUND(IF(' + d + '<=0,0,IF(' + d + '>=' + m.d1 + ',' + d + '*' + m.p1
       + '/' + m.d1 + ',' + m.p0 + '*(' + d + '/' + m.d0 + ')^(LN(' + m.p1 + '/' + m.p0 + ')/LN('
@@ -10774,9 +10817,11 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
       const r = rows[n - 1];
       const range = L(1) + n + ':' + L(DAY_COLS) + n;
       cc.aggSyms.forEach((syms, i) => {
+        // ◯診出勤: 医師数が基準以上の日のうち、出勤の記号を含むセル（部分一致。1.25.1）
+        const busy = '($' + L(1) + '$' + aggAt.doc + ':$' + L(DAY_COLS) + '$' + aggAt.doc + '>=' + cc.busyN + ')';
+        const ws = symsForMatch(cc.work);
         const f = syms ? countSyms(range, syms)
-          : cc.work.map(w => 'COUNTIFS($' + L(1) + '$' + aggAt.doc + ':$' + L(DAY_COLS) + '$' + aggAt.doc
-            + ',' + q('>=' + cc.busyN) + ',' + range + ',' + q(w) + ')').join('+');
+          : !ws.length ? '0' : 'SUMPRODUCT(' + busy + '*' + hasAny(range, ws) + ')';
         put(r, AGG0 + i, '', { bd: i === 0 ? 'left' : 'none', bg: zebra[n] || null }, { f: f });
       });
     });
@@ -11086,8 +11131,12 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
     dateRow('', false);
     rows.push('<tr>' + td('', 'r') + tm.days.map(d => td(d.inMonth ? DOW[d.dow] : '', 'b dw', tplDayBg_(d, K))).join('')
       + sep() + aggCells(null) + '</tr>');
-    tm.doctors.forEach(vals => rows.push('<tr>' + td('', 'r')
-      + vals.map((v, c) => td(v, 'b doc', tm.days[c].inMonth ? null : K.GREY)).join('') + sep() + aggCells(null) + '</tr>'));
+    const dMarks = doctorMarksOf_(tm);         // 医師名欄の色の印（1.25.1）
+    tm.doctors.forEach((vals, i) => rows.push('<tr>' + td('', 'r')
+      + vals.map((v, c) => {
+        const mk = dMarks[i] && dMarks[i][c];
+        return td(v, 'b doc', mk ? mk.bg : (tm.days[c].inMonth ? null : K.GREY), mk ? mk.bg2 : null);
+      }).join('') + sep() + aggCells(null) + '</tr>'));
     dateRow('', true);
     tm.groups.forEach(g => g.rows.forEach((p, k) => {   // 区分ごとの縞（Excel と同じ）
       const z = bandOf_(k, g.role, K);
@@ -11095,8 +11144,13 @@ table.mt .mv:hover { color: var(--accent); background: var(--accent-soft); }
         + p.cells.map((x, c) => td(x.v, sym(x.v), x.bg || (x.na || !tm.days[c].inMonth ? K.GREY : z), x.bg ? x.bg2 : null, x.cmt)).join('')
         + sep() + aggCells(p.agg, z) + '</tr>');
     }));
-    notesOf_(tm).forEach((vals, i) => rows.push('<tr>' + td(i ? '' : '備考', 'note')
-      + Array.from({ length: DAY_COLS }, (_, c) => td(vals[c] || '', 'note')).join('')
+    // 備考欄は枠ごと罫線を引く（Excel と同じ。現場の要望 2026-12）
+    const nMarks = noteMarksOf_(tm);           // 備考欄の色の印（1.25.1）
+    notesOf_(tm).forEach((vals, i) => rows.push('<tr>' + td(i ? '' : '備考', 'b note')
+      + Array.from({ length: DAY_COLS }, (_, c) => {
+        const mk = nMarks[i] && nMarks[i][c];
+        return td(vals[c] || '', 'b note', mk ? mk.bg : null, mk ? mk.bg2 : null);
+      }).join('')
       + '<td></td>' + blankAgg + '</tr>'));
     rows.push('<tr class="gap"><td colspan="' + (DAY_COLS + 2 + nAgg) + '"></td></tr>');
     AGG_ROWS.forEach(a => {
